@@ -378,7 +378,19 @@ pub async fn get_danmaku_xml(cid: &str) -> Result<String, String> {
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    resp.text().await.map_err(|e| e.to_string())
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    // B 站弹幕接口返回 gzip 压缩数据，reqwest 自动解压依赖 Content-Encoding 头，
+    // 若缺失则需手动解压（与原始 JS 的 zlib.gunzip 逻辑对齐：先尝试解压，失败则当纯文本）
+    match flate2::read::GzDecoder::new(&bytes[..]) {
+        mut decoder => {
+            let mut s = String::new();
+            use std::io::Read;
+            match decoder.read_to_string(&mut s) {
+                Ok(_) if s.starts_with("<?xml") || s.contains("<d ") => Ok(s),
+                _ => String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string()),
+            }
+        }
+    }
 }
 
 /// 对应 getCidByBvid
@@ -1215,12 +1227,20 @@ pub async fn get_related_videos(args: &[Value]) -> Value {
     }
 }
 
-/// get-danmaku：弹幕 XML（reqwest 自动解压 gzip）
+/// get-danmaku：弹幕 XML
 pub async fn get_danmaku(args: &[Value]) -> Value {
     let cid = arg_str(args, 0, "");
+    eprintln!("[弹幕] get_danmaku 被调用, cid={}", cid);
     match get_danmaku_xml(&cid).await {
-        Ok(xml) => json!({ "success": true, "data": xml }),
-        Err(e) => json!({ "success": false, "error": e }),
+        Ok(xml) => {
+            let preview = if xml.len() > 200 { &xml[..200] } else { &xml };
+            eprintln!("[弹幕] API 返回成功, XML 长度={}, 前200字符={}", xml.len(), preview);
+            json!({ "success": true, "data": xml })
+        }
+        Err(e) => {
+            eprintln!("[弹幕] API 返回失败: {}", e);
+            json!({ "success": false, "error": e })
+        }
     }
 }
 

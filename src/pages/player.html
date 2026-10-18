@@ -3859,8 +3859,12 @@
         }
 
         // 弹幕也异步加载，不阻塞播放
+        console.log('[弹幕] danmakuEnabled:', danmakuEnabled, 'data.cid:', data.cid, '类型:', typeof data.cid)
         if (danmakuEnabled && data.cid) {
+          console.log('[弹幕] 条件满足，调用 loadDanmaku')
           loadDanmaku(data.cid)
+        } else {
+          console.log('[弹幕] 条件不满足，跳过弹幕加载')
         }
       } catch (error) {
         console.error('Error loading video:', error)
@@ -5084,33 +5088,46 @@
     window.escapeHtml = escapeHtml
 
     async function loadDanmaku(cid) {
+      console.log('[弹幕] loadDanmaku 被调用, cid:', cid, '类型:', typeof cid)
       try {
         const result = await ipcRenderer.invoke('get-danmaku', cid)
-        if (result.success) {
-          danmakuList = parseDanmaku(result.data)
-          startDanmaku()
+        console.log('[弹幕] IPC 返回:', JSON.stringify(result).substring(0, 300))
+        if (result && result.success) {
+          const xmlText = result.data
+          console.log('[弹幕] XML 长度:', xmlText ? xmlText.length : 'null', '前200字符:', xmlText ? xmlText.substring(0, 200) : 'null')
+          danmakuList = parseDanmaku(xmlText)
+          console.log('[弹幕] 解析得到', danmakuList.length, '条弹幕')
+          if (danmakuList.length > 0) {
+            startDanmaku()
+            console.log('[弹幕] 定时器已启动')
+          }
+        } else {
+          console.log('[弹幕] IPC 返回失败:', result ? result.error : 'null result')
         }
       } catch (error) {
-        console.log('加载弹幕失败:', error)
+        console.error('[弹幕] 加载弹幕异常:', error)
       }
     }
 
     function parseDanmaku(xmlText) {
-      const parser = new DOMParser()
-      const doc = parser.parseFromString(xmlText, 'text/xml')
-      const items = doc.querySelectorAll('d')
+      if (!xmlText) return []
+      // 使用正则代替 DOMParser，避免 WebView2 的 XML 解析兼容性问题
+      const re = /<d\s+p="([^"]*)"[^>]*>([\s\S]*?)<\/d>/g
       const result = []
-      
-      items.forEach(item => {
-        const p = item.getAttribute('p').split(',')
+      let m
+      while ((m = re.exec(xmlText)) !== null) {
+        const p = m[1].split(',')
+        if (p.length < 4) continue
+        let text = m[2]
+        // 解码 HTML 实体
+        text = text.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n)))
         result.push({
           time: parseFloat(p[0]),
           type: parseInt(p[1]),
           color: p[3],
-          text: item.textContent
+          text: text
         })
-      })
-      
+      }
       return result.sort((a, b) => a.time - b.time)
     }
 
